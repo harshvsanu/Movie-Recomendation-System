@@ -1,0 +1,293 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Helper Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMovieId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 64
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 40));
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserProfile(data, pathUserId) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'email', 'preferredGenres',
+          'preferredLanguages', 'hybridWeight', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'email', 'bio', 'preferredGenres',
+          'preferredLanguages', 'hybridWeight', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == pathUserId
+        && data.userId == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 400))
+        && isValidStringList(data.preferredGenres, 10)
+        && isValidStringList(data.preferredLanguages, 8)
+        && data.hybridWeight is number
+        && data.hybridWeight >= 0
+        && data.hybridWeight <= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserRating(data, pathUserId, pathMovieId) {
+      return data.keys().hasAll([
+          'userId', 'movieId', 'rating', 'review', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'movieId', 'rating', 'review', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == pathUserId
+        && data.userId == request.auth.uid
+        && isValidMovieId(data.movieId)
+        && data.movieId == pathMovieId
+        && data.rating is number
+        && data.rating >= 1
+        && data.rating <= 5
+        && data.review is string
+        && data.review.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistItem(data, pathUserId, pathMovieId) {
+      return data.keys().hasAll(['userId', 'movieId', 'addedAt'])
+        && data.keys().hasOnly(['userId', 'movieId', 'addedAt'])
+        && isValidId(data.userId)
+        && data.userId == pathUserId
+        && data.userId == request.auth.uid
+        && isValidMovieId(data.movieId)
+        && data.movieId == pathMovieId
+        && data.addedAt is timestamp;
+    }
+
+    function isValidHistoryItem(data, pathUserId, pathMovieId) {
+      return data.keys().hasAll(['userId', 'movieId', 'watchedAt', 'watchCount'])
+        && data.keys().hasOnly(['userId', 'movieId', 'watchedAt', 'watchCount'])
+        && isValidId(data.userId)
+        && data.userId == pathUserId
+        && data.userId == request.auth.uid
+        && isValidMovieId(data.movieId)
+        && data.movieId == pathMovieId
+        && data.watchedAt is timestamp
+        && data.watchCount is number
+        && data.watchCount >= 1
+        && data.watchCount <= 999;
+    }
+
+    function isValidPublicReview(data, pathReviewId) {
+      return data.keys().hasAll([
+          'reviewId', 'movieId', 'userId', 'authorName',
+          'rating', 'comment', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reviewId', 'movieId', 'userId', 'authorName',
+          'rating', 'comment', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.reviewId)
+        && data.reviewId == pathReviewId
+        && isValidMovieId(data.movieId)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 80
+        && data.rating is number
+        && data.rating >= 1
+        && data.rating <= 5
+        && data.comment is string
+        && data.comment.size() >= 1
+        && data.comment.size() <= 1000
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- /users/{userId} (PII Isolated — Owner Only) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidUserProfile(incoming(), userId)
+        && isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'bio', 'preferredGenres', 'preferredLanguages', 'hybridWeight', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // ---------- /users/{userId}/ratings/{movieId} ----------
+      match /ratings/{movieId} {
+        allow get: if isValidId(userId) && isValidMovieId(movieId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId)
+          && isValidUserRating(incoming(), userId, movieId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidUserRating(incoming(), userId, movieId)
+          && isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId)
+          && incoming().userId == existing().userId
+          && incoming().movieId == existing().movieId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'rating', 'review', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId);
+      }
+
+      // ---------- /users/{userId}/watchlist/{movieId} ----------
+      match /watchlist/{movieId} {
+        allow get: if isValidId(userId) && isValidMovieId(movieId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId)
+          && isValidWatchlistItem(incoming(), userId, movieId)
+          && incoming().addedAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId);
+      }
+
+      // ---------- /users/{userId}/history/{movieId} ----------
+      match /history/{movieId} {
+        allow get: if isValidId(userId) && isValidMovieId(movieId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId)
+          && isValidHistoryItem(incoming(), userId, movieId)
+          && incoming().watchedAt == request.time;
+
+        allow update: if isValidHistoryItem(incoming(), userId, movieId)
+          && isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId)
+          && incoming().userId == existing().userId
+          && incoming().movieId == existing().movieId
+          && incoming().watchedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'watchedAt', 'watchCount'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidMovieId(movieId)
+          && isOwner(userId);
+      }
+    }
+
+    // ---------- /reviews/{reviewId} (Public Community Reviews — No PII) ----------
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && resource.data.isPublic == true;
+      allow list: if resource.data.isPublic == true;
+
+      allow create: if isVerified()
+        && isValidId(reviewId)
+        && isValidPublicReview(incoming(), reviewId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidPublicReview(incoming(), reviewId)
+        && isVerified()
+        && isValidId(reviewId)
+        && existing().userId == request.auth.uid
+        && incoming().reviewId == existing().reviewId
+        && incoming().movieId == existing().movieId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'authorName', 'rating', 'comment', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(reviewId)
+        && existing().userId == request.auth.uid;
+    }
+  }
+}

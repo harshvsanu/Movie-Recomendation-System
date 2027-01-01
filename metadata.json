@@ -1,0 +1,6 @@
+{
+  "name": "CineLens",
+  "description": "Personalized movie recommendation system powered by collaborative filtering, content-based TF-IDF similarity, and interactive ML insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
